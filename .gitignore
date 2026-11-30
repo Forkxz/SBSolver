@@ -1,0 +1,41 @@
+# Local reference checkouts
+Ref/
+
+# Python build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+.venv/
+.venv-examples/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Test / benchmark scratch
+.benchmark_scratch/
+*.prof
+*.npy.tmp
+tmp/
+
+# Local outputs
+results/
+benchmarks/local/
+*.log
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

@@ -1,0 +1,73 @@
+sbsolver
+Copyright 2026 The SBSolver Authors
+
+This product includes software and design elements derived from the following
+open-source projects. The original copyright notices are preserved below.
+
+--------------------------------------------------------------------------------
+MindQuantum (https://github.com/mindspore-ai/mindquantum)
+Copyright 2021 Huawei Technologies Co., Ltd.
+Licensed under the Apache License, Version 2.0.
+
+Reused: the simulated-bifurcation variant equations (dSB, TSB, bSB, GBSB, LSB,
+USB, ASB), the native (J, h) field convention, and the c0 normalization idea.
+Modified: sparse Frobenius norms replace dense conversions; deterministic
+SplitMix64 initialization replaces time-based seeds; all (N+1) augmentations
+are removed; GPU tensor-core ideas are reimplemented with PyTorch.
+--------------------------------------------------------------------------------
+pqblocks-sparse-bifurcation (https://github.com/PQBlocks/sparse-bifurcation)
+Copyright 2026 The PQBlocks Authors
+Licensed under the Apache License, Version 2.0.
+
+Reused: the fused CSR dSB kernel structure, SplitMix64 initialization, the
+structural-hash layout cache pattern, the Tier-1 NumPy oracle pattern, and the
+RunReceipt audit pattern.
+Modified: prange row parallelism and batched SpMM are added; dense permutation
+and energy evaluation are replaced with O(nnz) sparse operations; community
+reordering is opt-in; the portable Python SplitMix64 implementation is
+re-derived from the published algorithm.
+--------------------------------------------------------------------------------
+simulated-bifurcation-algorithm (https://github.com/bqth29/simulated-bifurcation-algorithm)
+Copyright (c) 2025 Romain Ageron, Thomas Bouquet, Lorenzo Pugliese
+Licensed under the MIT License.
+
+Reused: the multi-domain quadratic-polynomial modeling formulas (spin, binary,
+and n-bit integer encodings), the vectorized early-stop window concept, and the
+batched addmm integration pattern.
+Modified: the (N+1) dense field augmentation is removed; the environment
+singleton is replaced by an immutable configuration object; the pump schedule
+is budget aligned; heating is moved before the wall reset; dense bilinear early
+stop evaluation is replaced with the backend matvec.
+--------------------------------------------------------------------------------
+C++ reference implementation (unlicensed)
+
+Only published algorithm concepts and numerical ordering are re-derived: the
+heating-before-wall ordering, sgni(0) = +1, rational pump evaluation in low
+precision, and the incremental local-field idea. No source code is copied.
+--------------------------------------------------------------------------------
+
+The full license texts and the component reuse matrix are recorded in
+docs/provenance.md. The Apache License, Version 2.0 text is in LICENSE, and the
+MIT license text of simulated-bifurcation-algorithm is reproduced below.
+
+MIT License
+
+Copyright (c) 2025 Romain Ageron, Thomas Bouquet, Lorenzo Pugliese
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

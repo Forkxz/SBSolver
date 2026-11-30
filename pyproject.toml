@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sbsolver"
+version = "0.1.0"
+description = "Unified simulated bifurcation solver with explicit variant, storage, device, and precision selection."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11,<3.13"
+authors = [
+    { name = "SBSolver Authors" },
+]
+keywords = [
+    "ising",
+    "qubo",
+    "simulated-bifurcation",
+    "combinatorial-optimization",
+    "sparse",
+    "gpu",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.11",
+    "numba>=0.60",
+]
+
+[project.optional-dependencies]
+gpu = ["torch>=2.4"]
+dimod = ["dimod>=0.12"]
+community = ["igraph>=0.11", "networkx>=3.0"]
+certify = ["ortools>=9.8"]
+dev = ["pytest>=8"]
+
+[project.urls]
+Homepage = "https://github.com/PQBlocks/sbsolver"
+Source = "https://github.com/PQBlocks/sbsolver"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+markers = [
+    "gpu: requires a CUDA-capable GPU and the gpu extra",
+    "slow: long-running performance or acceptance test",
+    "memory: peak-memory and zero-densification gate",
+]
