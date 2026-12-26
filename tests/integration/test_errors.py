@@ -23,18 +23,22 @@ import sbsolver as sb
 # ---------------------------------------------------------------------------
 
 
-def test_gpu_request_without_visible_device_raises_backend_unavailable():
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+@pytest.mark.parametrize("dtype", ["float32", "float16", "int8"])
+def test_gpu_request_without_visible_device_raises_backend_unavailable(storage, dtype):
     code = r"""
+import sys
 import numpy as np
 import sbsolver
 from sbsolver import Problem, SolverConfig, BackendUnavailableError
 
+storage, dtype = sys.argv[1:]
 J = np.array([[0.0, -1.0], [-1.0, 0.0]], dtype=np.float32)
 problem = Problem.from_ising(J)
 try:
     solution = sbsolver.solve(
         problem,
-        SolverConfig(variant="dsb", storage="dense", device="gpu", n_steps=2),
+        SolverConfig(variant="dsb", storage=storage, device="gpu", dtype=dtype, n_steps=2),
     )
 except BackendUnavailableError as exc:
     remedy = getattr(exc, "remedy", "")
@@ -46,7 +50,7 @@ else:
     env = H.subprocess_env()
     env["CUDA_VISIBLE_DEVICES"] = ""
     proc = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", code, storage, dtype],
         capture_output=True,
         text=True,
         env=env,
@@ -98,10 +102,10 @@ def test_large_sparse_problem_requested_dense_is_refused():
 # ---------------------------------------------------------------------------
 
 
-def test_unsupported_dtype_backend_combination_is_actionable():
+def test_unsupported_dtype_is_actionable():
     with pytest.raises(sb.ConfigurationError) as exc:
         sb.SolverConfig(
-            variant="dsb", storage="dense", device="cpu", dtype="int8"
+            variant="dsb", storage="dense", device="cpu", dtype="uint8"
         )
     assert isinstance(exc.value.remedy, str) and exc.value.remedy.strip()
 

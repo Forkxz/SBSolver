@@ -35,6 +35,7 @@ def _timed_solve(problem, dtype, torch):
         storage="dense",
         device="gpu",
         dtype=dtype,
+        tf32=False,
         batch_size=BATCH,
         n_steps=STEPS,
         seed=3,
@@ -63,6 +64,7 @@ def test_low_precision_gpu_at_least_1p8x_fp32_throughput():
         elapsed, solution = _timed_solve(problem, "float32", torch)
         fp32_times.append(elapsed)
         assert solution.receipt.operator == "dense_gpu_addmm"
+        assert solution.receipt.tf32 is False
 
     for _ in range(3):
         elapsed, solution = _timed_solve(problem, "float16", torch)

@@ -43,8 +43,8 @@ certify = ["ortools>=9.8"]
 dev = ["pytest>=8"]
 
 [project.urls]
-Homepage = "https://github.com/PQBlocks/sbsolver"
-Source = "https://github.com/PQBlocks/sbsolver"
+Homepage = "https://github.com/Forkxz/SBSolver"
+Source = "https://github.com/Forkxz/SBSolver"
 
 [tool.setuptools.packages.find]
 where = ["src"]

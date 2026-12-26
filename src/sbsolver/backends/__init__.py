@@ -8,9 +8,9 @@ Public surface::
     backend_available(device) -> (available: bool, remedy: str)
 
 Dispatch is a static lookup on ``(storage, device)``; there is no ``"auto"``
-mode and no cross-backend fallback.  ``dense_cpu_dsb_inc`` is implemented for
-single-trajectory dSB with ``N > 256``; CUDA Graph capture and
-``sparse_gpu_fused`` are not claimed and are never selected.
+mode and no cross-backend fallback.  For ``dsb``, disabling both options
+selects full baseline operators only (never ``dense_cpu_dsb_inc``);
+``incremental``/``freeze_wall_spins`` select their dedicated operators.
 
 Tier-C ``usb``/``asb`` solves use the core reference interpreter on CPU and
 the native dense/sparse GPU backends on GPU.
@@ -56,11 +56,22 @@ def select_operator(
     batch_size,
     n,
     nnz=0,
+    *,
+    incremental: bool = False,
+    freeze_wall_spins: bool = False,
 ) -> str:
     """Deterministic operator identifier for the resolved dispatch key."""
 
     return select_operator_name(
-        storage, device, variant_name, dtype_name, batch_size, n, nnz
+        storage,
+        device,
+        variant_name,
+        dtype_name,
+        batch_size,
+        n,
+        nnz,
+        incremental=incremental,
+        freeze_wall_spins=freeze_wall_spins,
     )
 
 
@@ -116,7 +127,15 @@ def run(ctx: SolveContext) -> BackendOutcome:
     n = int(ctx.J.shape[0])
     nnz = int(ctx.J.nnz) if storage == "sparse" else 0
     select_operator_name(
-        storage, device, ctx.variant.name, ctx.dtype, batch, n, nnz
+        storage,
+        device,
+        ctx.variant.name,
+        ctx.dtype,
+        batch,
+        n,
+        nnz,
+        incremental=bool(getattr(ctx, "incremental", False)),
+        freeze_wall_spins=bool(getattr(ctx, "freeze_wall_spins", False)),
     )
 
     if device == "gpu":

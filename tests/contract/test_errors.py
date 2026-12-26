@@ -68,11 +68,11 @@ def test_configuration_error_from_invalid_range():
     _assert_actionable(exc.value)
 
 
-def test_configuration_error_from_unsupported_dtype_matrix():
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_configuration_error_from_unsupported_dtype_matrix(storage, device):
     with pytest.raises(sb.ConfigurationError) as exc:
-        sb.SolverConfig(
-            variant="dsb", storage="dense", device="cpu", dtype="float16"
-        )
+        sb.SolverConfig(variant="dsb", storage=storage, device=device, dtype="uint8")
     _assert_actionable(exc.value)
     text = (exc.value.remedy + " " + exc.value.message).lower()
     assert any(token in text for token in ("float32", "float64", "dtype", "backend"))

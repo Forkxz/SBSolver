@@ -12,11 +12,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
+from typing import Mapping, cast
 
 import numpy as np
 
 from .errors import ConfigurationError
+from .options import validate_option_request
 from .variants import VARIANT_SPECS
 
 __all__ = ["SolverConfig", "EarlyStopConfig", "SUPPORTED_DTYPES"]
@@ -25,14 +26,14 @@ STORAGE_VALUES = ("dense", "sparse")
 DEVICE_VALUES = ("cpu", "gpu")
 DTYPE_VALUES = ("float32", "float64", "float16", "int8")
 LAYOUT_VALUES = ("csr", "rcm", "community")
+_DEFAULT_TF32 = cast(bool, object())
 
-#: Normative backend/dtype matrix. float16/int8 are implemented on dense GPU;
-#: every other combination supports float32/float64 only.
+#: Normative backend/dtype matrix for all four explicit backends.
 SUPPORTED_DTYPES: dict[tuple[str, str], frozenset[str]] = {
-    ("dense", "cpu"): frozenset({"float32", "float64"}),
-    ("sparse", "cpu"): frozenset({"float32", "float64"}),
-    ("dense", "gpu"): frozenset({"float32", "float64", "float16", "int8"}),
-    ("sparse", "gpu"): frozenset({"float32", "float64"}),
+    ("dense", "cpu"): frozenset(DTYPE_VALUES),
+    ("sparse", "cpu"): frozenset(DTYPE_VALUES),
+    ("dense", "gpu"): frozenset(DTYPE_VALUES),
+    ("sparse", "gpu"): frozenset(DTYPE_VALUES),
 }
 
 _COMMON_FIELDS = frozenset(
@@ -44,6 +45,7 @@ _COMMON_FIELDS = frozenset(
         "sparse_layout",
         "n_steps",
         "dt",
+        "c0",
         "x0",
         "init_range",
         "batch_size",
@@ -54,6 +56,9 @@ _COMMON_FIELDS = frozenset(
         "tf32",
         "return_all",
         "variant_params",
+        "incremental",
+        "freeze_wall_spins",
+        "diagnostics",
     }
 )
 
@@ -169,7 +174,10 @@ class EarlyStopConfig:
 
 @dataclass(frozen=True, slots=True)
 class SolverConfig:
-    """Explicit solve request; immutable after construction."""
+    """Explicit solve request; immutable after construction.
+
+    TF32 defaults on for GPU float32 only. Set ``tf32=False`` for full FP32.
+    """
 
     variant: str
     storage: str
@@ -185,9 +193,13 @@ class SolverConfig:
     early_stop: EarlyStopConfig | None = None
     timeout_s: float | None = None
     max_dense_bytes: int = 4294967296
-    tf32: bool = False
+    tf32: bool = _DEFAULT_TF32
     return_all: bool = False
     variant_params: Mapping[str, object] = field(default_factory=dict)
+    c0: object = "auto"
+    incremental: bool = False
+    freeze_wall_spins: bool = False
+    diagnostics: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.variant, str) or self.variant not in VARIANT_SPECS:
@@ -242,6 +254,24 @@ class SolverConfig:
                 allow_none=True,
             ),
         )
+        if isinstance(self.c0, str):
+            if self.c0 != "auto":
+                raise ConfigurationError(
+                    f"c0 must be a finite positive float or 'auto', got {self.c0!r}",
+                    remedy="pass c0 > 0 or leave c0='auto'",
+                )
+        else:
+            object.__setattr__(
+                self,
+                "c0",
+                _check_float(
+                    "c0",
+                    self.c0,
+                    0.0,
+                    exclusive_min=True,
+                    remedy="pass c0 > 0 or leave c0='auto'",
+                ),
+            )
         object.__setattr__(
             self,
             "init_range",
@@ -266,7 +296,11 @@ class SolverConfig:
                 allow_none=True,
             ),
         )
-        if not isinstance(self.tf32, bool):
+        if self.tf32 is _DEFAULT_TF32:
+            object.__setattr__(
+                self, "tf32", self.device == "gpu" and self.dtype == "float32"
+            )
+        elif not isinstance(self.tf32, bool):
             raise ConfigurationError(
                 f"tf32 must be a bool, got {type(self.tf32).__name__}",
                 remedy="pass tf32=True or tf32=False",
@@ -276,21 +310,21 @@ class SolverConfig:
                 f"return_all must be a bool, got {type(self.return_all).__name__}",
                 remedy="pass return_all=True or return_all=False",
             )
+        for _option_name in ("incremental", "freeze_wall_spins", "diagnostics"):
+            _value = getattr(self, _option_name)
+            if not isinstance(_value, bool):
+                raise ConfigurationError(
+                    f"{_option_name} must be a bool, got "
+                    f"{type(_value).__name__} ({_value!r})",
+                    remedy=f"pass {_option_name}=True or {_option_name}=False",
+                )
 
-        # Backend / dtype matrix; float16/int8 exist only on dense GPU.
         supported = SUPPORTED_DTYPES[(self.storage, self.device)]
         if self.dtype not in supported:
-            if self.dtype in ("float16", "int8"):
-                remedy = (
-                    "float16/int8 are supported only for storage='dense', "
-                    "device='gpu'; use dtype='float32' or 'float64' on this backend"
-                )
-            else:
-                remedy = "use dtype='float32' or dtype='float64'"
             raise ConfigurationError(
                 f"dtype={self.dtype!r} is not supported for "
                 f"storage={self.storage!r}, device={self.device!r}",
-                remedy=remedy,
+                remedy=f"choose one of {sorted(supported)} for this backend",
             )
 
         if self.storage == "dense" and self.sparse_layout != "csr":
@@ -303,6 +337,15 @@ class SolverConfig:
                 "tf32=True requires device='gpu' and dtype='float32'",
                 remedy='set tf32=False or use device="gpu" with dtype="float32"',
             )
+        validate_option_request(
+            self.variant,
+            self.storage,
+            self.device,
+            self.dtype,
+            incremental=self.incremental,
+            freeze_wall_spins=self.freeze_wall_spins,
+            diagnostics=self.diagnostics,
+        )
 
         spec = VARIANT_SPECS[self.variant]
 

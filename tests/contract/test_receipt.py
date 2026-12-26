@@ -52,6 +52,14 @@ def test_receipt_flat_ising_fields():
     assert HEX64.match(receipt.receipt_hash)
 
 
+def test_receipt_records_explicit_c0():
+    problem = sb.Problem.from_ising(H.make_path(6))
+    receipt = _solve(problem, c0=2.5).receipt
+    assert receipt.c0 == 2.5
+    assert json.loads(receipt.to_json())["c0"] == 2.5
+    assert receipt.from_json(receipt.to_json()).c0 == 2.5
+
+
 def test_receipt_qubo_frontend_and_offset():
     problem = sb.Problem.from_qubo([[0.0, 1.0], [1.0, 0.0]])
     receipt = _solve(problem).receipt

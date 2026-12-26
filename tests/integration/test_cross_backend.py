@@ -83,6 +83,8 @@ def test_dense_vs_sparse_cpu_identical_assignment(dtype, energy_tol):
 
 
 def test_dense_dsb_incremental_matches_sparse_cpu_float64():
+    # the pre-feature automatic dense_cpu_dsb_inc selection
+    # is preserved as an explicit incremental-enabled comparison.
     J, h = _random_problem(n=300, seed=13)
     dense_problem = sb.Problem.from_ising(J, h)
     sparse_problem = sb.Problem.from_ising(H.to_csr(J), h)
@@ -93,13 +95,32 @@ def test_dense_dsb_incremental_matches_sparse_cpu_float64():
         dt=0.1,
         init_range=0.5,
         seed=13,
+        incremental=True,
     )
     dense = _solve(dense_problem, storage="dense", **common)
     sparse = _solve(sparse_problem, storage="sparse", **common)
     assert dense.receipt.operator == "dense_cpu_dsb_inc"
-    assert sparse.receipt.operator == "sparse_cpu_fused_csr"
+    assert sparse.receipt.operator == "sparse_cpu_dsb_inc"
     np.testing.assert_array_equal(np.asarray(dense.values), np.asarray(sparse.values))
     assert abs(dense.energy - sparse.energy) <= 1e-12
+
+
+def test_dense_dsb_both_off_uses_full_baseline_operator():
+    # both-off must never select dense_cpu_dsb_inc.
+    J, h = _random_problem(n=300, seed=13)
+    dense = _solve(
+        sb.Problem.from_ising(J, h),
+        storage="dense",
+        variant="dsb",
+        dtype="float64",
+        n_steps=4,
+        dt=0.1,
+        init_range=0.5,
+        seed=13,
+    )
+    assert dense.receipt.operator == "dense_cpu_blas"
+    assert dense.receipt.incremental is False
+    assert dense.receipt.freeze_wall_spins is False
 
 
 @pytest.mark.parametrize("variant", H.TIER_A + H.TIER_B)
@@ -236,6 +257,7 @@ def test_cpu_vs_gpu_float32_single_step_assignment_agrees(storage):
         variant="dsb",
         storage=storage,
         dtype="float32",
+        tf32=False,
         n_steps=1,
         dt=0.1,
         init_range=0.5,
@@ -294,6 +316,7 @@ def test_cpu_gpu_float32_solution_quality_is_consistent_across_instances(storage
             variant="bsb",
             storage=storage,
             dtype="float32",
+            tf32=False,
             n_steps=35,
             dt=0.08,
             init_range=0.5,
@@ -381,7 +404,7 @@ def test_tier_c_gpu_matches_cpu_reference_within_dtype_tolerance(
         storage, np.float32 if dtype == "float32" else np.float64
     )
     reference = _tier_c_solve(cpu_problem, variant, storage, "cpu", "float64")
-    candidate = _tier_c_solve(gpu_problem, variant, storage, "gpu", dtype)
+    candidate = _tier_c_solve(gpu_problem, variant, storage, "gpu", dtype, tf32=False)
 
     assert candidate.receipt.device == "gpu"
     assert candidate.receipt.operator != "reference_interpreter"

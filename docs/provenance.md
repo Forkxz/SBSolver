@@ -19,7 +19,7 @@ source code is copied.
 | Guardrail | `sbsolver.layout` | `pqblocks-sparse-bifurcation` | `layout.py`, `solver.py` structural cache | Apache-2.0 | Adapt | Opt-in RCM/community; pure CSR index remapping; bounded structural-hash cache; no dense permutation |
 | Algorithm | `sbsolver.variants.dsb`, `tsb`, `bsb` | `mindquantum`, `pqblocks-sparse-bifurcation` | `SB.py`, `QSB.py`, `kernel.py` | Apache-2.0 | Reuse equations and fused-loop structure | Unified activation/pump/heating slots; budget-aligned pump; dead-zone-safe init |
 | Algorithm | `sbsolver.variants.thermal`, `gbsb`, `lsb` | `mindquantum`, the C++ reference implementation, `simulated-bifurcation-algorithm` | `SB.py`, `QSB.py`, `SB.cpp`, `symplectic_integrator.py` | Apache-2.0 / concepts / MIT | Adapt | Heating moved before the wall reset; per-spin `p_i` fused in the kernel; deterministic (no per-step noise) |
-| Algorithm | `sbsolver.variants.reference_variants` (`usb`, `asb`) | `mindquantum` | `QSB.py`, `SB.py` | Apache-2.0 | Reuse equations | Reference path only; native `(J, h)`; ASB `dt=0.25`, `M=4`, NaN fail-fast |
+| Algorithm | `sbsolver.variants.reference_variants` (`usb`, `asb`) | `mindquantum` | `QSB.py`, `SB.py` | Apache-2.0 | Reuse equations | CPU reference and native GPU operators; native `(J, h)`; ASB `dt=0.25`, `M=4`, NaN fail-fast |
 | Optimizer | `sbsolver.early_stop` | `simulated-bifurcation-algorithm` | `optimizer/stop_window.py` | MIT | Adapt | Dense `F.bilinear` replaced by backend `matvec(J, s) + h`; sparse-safe |
 | Optimizer | `sbsolver.api` timeout/interrupt | `simulated-bifurcation-algorithm` | `simulated_bifurcation_optimizer.py` | MIT | Adapt | Best-so-far return with explicit status; `SolveInterruptedError` before the first step |
 | Backend | `sbsolver.backends.dense_cpu` | `pqblocks-sparse-bifurcation` `kernel.py`, `simulated-bifurcation-algorithm` `symplectic_integrator.py` | fused kernel and `addmm` pattern | Apache-2.0 / MIT | Combine | Numba fused kernel for `N<=256, B==1`; BLAS matmul plus fused epilogue otherwise; native `+h` |
@@ -51,3 +51,11 @@ source code is copied.
 | `pqblocks-sparse-bifurcation` | Apache-2.0 | Yes | Preserve `NOTICE` and copyright; state modifications |
 | `simulated-bifurcation-algorithm` | MIT | Yes | Preserve copyright and permission notice |
 | C++ reference implementation | None | Concepts only | No source copied; only published numerical ordering re-derived |
+
+## Incremental dSB and wall-spin freezing
+
+The incremental field update and wall-spin freezing logic were independently
+implemented from the documented behavior of the Golden engine. No Golden
+source code was copied. The implementation extends the existing dSB kernels
+to propagate spin flips, cache wall states and invalidate them when a
+coupled neighbor flips.

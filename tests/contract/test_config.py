@@ -32,6 +32,18 @@ def test_required_fields_and_positional_storage_device():
     assert cfg.device == "cpu"
 
 
+def test_c0_override_and_validation():
+    cfg = sb.SolverConfig(
+        variant="dsb", storage="dense", device="cpu", c0=2.5
+    )
+    assert cfg.c0 == 2.5
+    for bad in (0.0, -1.0, float("nan"), float("inf"), "bad", True):
+        with pytest.raises(sb.ConfigurationError):
+            sb.SolverConfig(
+                variant="dsb", storage="dense", device="cpu", c0=bad
+            )
+
+
 def test_required_fields_missing_raise_type_error():
     with pytest.raises(TypeError):
         sb.SolverConfig(variant="dsb", storage="dense")
@@ -57,6 +69,7 @@ def test_defaults_match_contract():
     assert cfg.tf32 is False
     assert cfg.return_all is False
     assert dict(cfg.variant_params) == {}
+    assert cfg.c0 == "auto"
 
 
 def test_config_is_frozen_and_slotted():
@@ -156,29 +169,12 @@ def test_early_stop_min_steps_above_n_steps_is_rejected():
 
 @pytest.mark.parametrize("storage", ["dense", "sparse"])
 @pytest.mark.parametrize("device", ["cpu", "gpu"])
-@pytest.mark.parametrize("dtype", ["float32", "float64"])
+@pytest.mark.parametrize("dtype", ["float32", "float64", "float16", "int8"])
 def test_supported_dtype_matrix_combinations_construct(storage, device, dtype):
     cfg = sb.SolverConfig(
         variant="dsb", storage=storage, device=device, dtype=dtype
     )
     assert cfg.dtype == dtype
-
-
-@pytest.mark.parametrize("storage", ["dense", "sparse"])
-@pytest.mark.parametrize("dtype", ["float16", "int8"])
-def test_cpu_low_precision_is_rejected_at_construction(storage, dtype):
-    with pytest.raises(sb.ConfigurationError):
-        sb.SolverConfig(
-            variant="dsb", storage=storage, device="cpu", dtype=dtype
-        )
-
-
-@pytest.mark.parametrize("dtype", ["float16", "int8"])
-def test_sparse_gpu_low_precision_is_rejected_at_construction(dtype):
-    with pytest.raises(sb.ConfigurationError):
-        sb.SolverConfig(
-            variant="dsb", storage="sparse", device="gpu", dtype=dtype
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -198,21 +194,16 @@ def test_tier_c_gpu_matrix_combinations_construct(variant, storage, dtype):
 
 
 @pytest.mark.parametrize("variant", ["usb", "asb"])
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
 @pytest.mark.parametrize("dtype", ["float16", "int8"])
-def test_tier_c_dense_gpu_low_precision_constructs(variant, dtype):
+def test_tier_c_low_precision_matrix_constructs(variant, storage, device, dtype):
     cfg = sb.SolverConfig(
-        variant=variant, storage="dense", device="gpu", dtype=dtype
+        variant=variant, storage=storage, device=device, dtype=dtype
     )
+    assert cfg.storage == storage
+    assert cfg.device == device
     assert cfg.dtype == dtype
-
-
-@pytest.mark.parametrize("variant", ["usb", "asb"])
-@pytest.mark.parametrize("dtype", ["float16", "int8"])
-def test_tier_c_sparse_gpu_low_precision_is_rejected(variant, dtype):
-    with pytest.raises(sb.ConfigurationError):
-        sb.SolverConfig(
-            variant=variant, storage="sparse", device="gpu", dtype=dtype
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +247,25 @@ def test_tf32_requires_gpu_float32():
         variant="dsb", storage="dense", device="gpu", dtype="float32", tf32=True
     )
     assert cfg.tf32 is True
+
+
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+@pytest.mark.parametrize("dtype", [None, "float32", "float64", "float16", "int8"])
+def test_tf32_resolves_by_device_and_dtype_and_honors_strict_override(storage, device, dtype):
+    dtype_args = {} if dtype is None else {"dtype": dtype}
+    default = sb.SolverConfig("bsb", storage, device, **dtype_args)
+    strict = sb.SolverConfig("bsb", storage, device, tf32=False, **dtype_args)
+    assert default.tf32 is (device == "gpu" and (dtype is None or dtype == "float32"))
+    assert strict.tf32 is False
+    assert strict.dtype == default.dtype == (dtype or "float32")
+
+
+@pytest.mark.parametrize("storage", ["dense", "sparse"])
+@pytest.mark.parametrize("dtype", ["float16", "int8"])
+def test_tf32_cannot_replace_requested_low_precision(storage, dtype):
+    with pytest.raises(sb.ConfigurationError, match="tf32"):
+        sb.SolverConfig("dsb", storage, "gpu", dtype=dtype, tf32=True)
 
 
 # ---------------------------------------------------------------------------

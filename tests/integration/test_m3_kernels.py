@@ -31,9 +31,11 @@ def test_incremental_dsb_operator_is_selected_and_finite():
             dtype="float64",
             n_steps=10,
             seed=1,
+            incremental=True,
         ),
     )
     assert solution.receipt.operator == "dense_cpu_dsb_inc"
+    assert solution.receipt.incremental is True
     assert solution.values.shape == (n,)
     assert np.isfinite(solution.energy)
 

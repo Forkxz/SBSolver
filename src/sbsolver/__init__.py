@@ -21,7 +21,7 @@ from .errors import (
 )
 from .frontends.dimod_adapter import to_sampleset
 from .problem import Problem
-from .results import RunReceipt, Solution, SolutionStatus
+from .results import RunReceipt, Solution, SolutionStatus, SolveDiagnostics
 
 __all__ = [
     "__version__",
@@ -30,6 +30,7 @@ __all__ = [
     "EarlyStopConfig",
     "Solution",
     "SolutionStatus",
+    "SolveDiagnostics",
     "RunReceipt",
     "SBSolver",
     "solve",

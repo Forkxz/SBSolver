@@ -8,6 +8,9 @@ Two specialisations of the same source are built:
   Python thread pool for small batched working sets (each call releases the
   GIL because ``nogil=True``).
 
+The dSB option kernel keeps its coupling field and scratch arrays across
+steps and applies sign changes in CSR source order after the state update.
+
 The CSR matrix is never densified: activation is computed into a small
 ``(N,)`` buffer first, then each row performs its own SpMV accumulation and
 ``(x, y)`` update.  Rows are independent once the activation buffer is frozen,
@@ -102,3 +105,137 @@ def _make_csr_block(parallel: bool):
 
 csr_block_parallel = _make_csr_block(True)
 csr_block_serial = _make_csr_block(False)
+
+
+def _make_dsb_options_block(incremental, freeze):
+    @njit(nogil=True)
+    def block(
+        indptr, indices, data, h, x, y, signs, hold, skip, flip_ids, dirty_ids,
+        dirty, pumps, one, c0, dt, delta, flip_counts, totals, progress,
+    ):
+        """Advance a bounded block, recording only fully propagated steps."""
+
+        batch, n = x.shape
+        zero = one - one
+        diagnostics = flip_counts.size != 0
+
+        for step in range(pumps.size):
+            pump = pumps[step]
+            flips = touched = rows = skipped = 0
+
+            for b in range(batch):
+                xb, yb, signs_b = x[b], y[b], signs[b]
+                hold_b, skip_b = hold[b], skip[b]
+
+                active_count = n
+                if freeze:
+                    # Pack the entry-active set in spin order without an
+                    # unpredictable skip branch inside either state loop.
+                    active_count = 0
+                    for i in range(n):
+                        flip_ids[active_count] = i
+                        active_count += skip_b[i] == 0
+                    if diagnostics:
+                        skipped += n - active_count
+
+                # Keep irregular flip-list writes out of the arithmetic loop.
+                # A bitwise validity reduction allows SIMD without fastmath.
+                bad = False
+                for entry in range(active_count):
+                    i = flip_ids[entry] if freeze else entry
+                    field = hold_b[i]
+                    if incremental:
+                        field += h[i]
+                    xi, yi = xb[i], yb[i]
+                    next_y = yi + (pump * xi + c0 * field) * dt
+                    next_x = xi + delta * next_y * dt
+                    bad |= not (
+                        math.isfinite(field)
+                        & math.isfinite(next_y)
+                        & math.isfinite(next_x)
+                    )
+
+                    outside = abs(next_x) > one
+                    wall = one if next_x >= zero else -one
+                    if freeze:
+                        skip_b[i] = outside & (xi == wall) & (yi == zero)
+                    xb[i] = wall if outside else next_x
+                    yb[i] = zero if outside else next_y
+
+                if bad:
+                    progress[1] = 1
+                    return
+
+                flip_count = 0
+                for entry in range(active_count):
+                    i = flip_ids[entry] if freeze else entry
+                    sign = one if xb[i] >= zero else -one
+                    if sign != signs_b[i]:
+                        signs_b[i] = sign
+                        # At most one flip per active entry: the write never
+                        # overwrites an unread active index.
+                        flip_ids[flip_count] = i
+                        flip_count += 1
+
+                # All advances read the old field. Scatter changed sources
+                # in index order, including when destinations overlap.
+                dirty_count = 0
+                check_total_field = False
+                for f in range(flip_count):
+                    source = flip_ids[f]
+                    change = signs_b[source] + signs_b[source]
+                    for edge in range(indptr[source], indptr[source + 1]):
+                        weight = data[edge]
+                        if weight == zero:
+                            continue
+                        destination = indices[edge]
+                        if diagnostics:
+                            touched += 1
+                        if freeze:
+                            skip_b[destination] = 0
+                        if incremental:
+                            coupling = hold_b[destination] + weight * change
+                            hold_b[destination] = coupling
+                            check_total_field |= not math.isfinite(coupling + h[destination])
+                        elif not dirty[destination]:
+                            dirty[destination] = 1
+                            dirty_ids[dirty_count] = destination
+                            dirty_count += 1
+
+                # An intermediate biased sum can overflow and subsequently
+                # cancel. Only the fully propagated total field is observable.
+                if check_total_field:
+                    for i in range(n):
+                        if not math.isfinite(hold_b[i] + h[i]):
+                            progress[1] = 1
+                            return
+
+                for d in range(dirty_count):
+                    i = dirty_ids[d]
+                    coupling = zero
+                    for edge in range(indptr[i], indptr[i + 1]):
+                        coupling += data[edge] * signs_b[indices[edge]]
+                    field = coupling + h[i]
+                    if not math.isfinite(field):
+                        progress[1] = 1
+                        return
+                    hold_b[i] = field
+                    dirty[i] = 0
+
+                if diagnostics:
+                    flips += flip_count
+                    rows += dirty_count
+
+            if diagnostics:
+                flip_counts[step] = flips
+                totals[0] += touched
+                totals[1] += rows
+                totals[2] += skipped
+            progress[0] = step + 1
+
+    return block
+
+
+dsb_incremental_block = _make_dsb_options_block(incremental=True, freeze=False)
+dsb_freeze_block = _make_dsb_options_block(incremental=False, freeze=True)
+dsb_incremental_freeze_block = _make_dsb_options_block(incremental=True, freeze=True)

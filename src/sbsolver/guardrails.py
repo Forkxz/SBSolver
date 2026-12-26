@@ -37,6 +37,21 @@ __all__ = [
 
 #: Sparse problems at or above this size are never routed to a dense backend.
 SPARSE_DENSE_REFUSAL_N = 20_000
+CUDA_RESCORE_MIN_BATCH = 32
+_CUDA_RESCORE_TILE_BYTES = 16 * 1024 * 1024
+_CUDA_FP32_RESCORE_TILE_BYTES = 32 * 1024 * 1024
+
+
+def cuda_rescore_rows(n: int, tile_bytes: int = _CUDA_RESCORE_TILE_BYTES) -> int:
+    """Rows per transfer for FP64 rescoring of an original dense matrix."""
+    return min(n, max(1, tile_bytes // (8 * n)))
+
+
+def _cuda_rescore_workspace_bytes(n: int, b: int, rows: int) -> int:
+    # FP64 coefficient tile plus transfer/previous-tile scratch, two
+    # FP64 batch buffers, signed spin transfer and the device bias.
+    tile = 8 * n * rows
+    return 2 * tile + 17 * n * b + 8 * n
 
 
 def _n_of(J) -> int:
@@ -191,8 +206,10 @@ def check_memory_guard(
     itemsize: int,
     max_dense_bytes: int,
     device: str,
-) -> None:
-    """Raise :class:`MemoryGuardError` before any large dense allocation."""
+    dtype: str | None = None,
+    dsb_options: bool = False,
+) -> int | None:
+    """Check dense allocations and return an admitted CUDA score tile size."""
     if storage != "dense":
         return
     n = int(n_spins)
@@ -202,14 +219,49 @@ def check_memory_guard(
             f"(limit {SPARSE_DENSE_REFUSAL_N})",
             remedy='use storage="sparse" for large sparse problems',
         )
-    estimate = dense_memory_estimate_bytes(n, int(batch_size), int(itemsize))
+    b = int(batch_size)
+    estimate = dense_memory_estimate_bytes(n, b, int(itemsize))
     limit = effective_memory_limit(int(max_dense_bytes), device)
+    cuda_rescore = (
+        device == "gpu" and not source_is_sparse and b >= CUDA_RESCORE_MIN_BATCH
+    )
+    score_rows = None
+    if dtype in ("float16", "int8"):
+        from .backends.protocol import int8_batch_size, padded_size
+
+        # The float32 staging pair and the float64 initial state coexist
+        # with packed coefficients and the narrower integration workspace.
+        staging = 4 * (n * n + n) + 16 * n * b
+        if device == "gpu":
+            n_work = padded_size(n, dtype)
+            b_work = int8_batch_size(b) if dtype == "int8" else b
+            # Option GPU paths can copy out selected packed rows/columns for
+            # an update. Bound that scratch by one additional packed matrix.
+            matrix = (1 + int(dsb_options)) * n_work * n_work * int(itemsize)
+            work = matrix + 4 * n_work + 48 * n_work * b_work
+            if cuda_rescore:
+                score_rows = cuda_rescore_rows(n)
+                work += _cuda_rescore_workspace_bytes(n, b, score_rows)
+        else:
+            state_bytes = 32 if dsb_options else 20
+            work = n * n * int(itemsize) + 2 * n + state_bytes * n * b
+        # Energy verification promotes real coefficients and signed vectors,
+        # but it runs after the integration workspace has been released.
+        verification = staging + 8 * n * n + 24 * n * b
+        estimate = max(staging + work, verification)
+    elif dtype == "float32" and cuda_rescore:
+        # Retained graph workspaces can coexist with the FP64 score pass.
+        score_rows = cuda_rescore_rows(n, _CUDA_FP32_RESCORE_TILE_BYTES)
+        if estimate + _cuda_rescore_workspace_bytes(n, b, score_rows) > limit:
+            score_rows = cuda_rescore_rows(n)
+        estimate += _cuda_rescore_workspace_bytes(n, b, score_rows)
     if estimate > limit:
         raise MemoryGuardError(
             f"dense solve would allocate about {estimate} bytes but the effective "
             f"memory limit is {limit} bytes",
-            remedy='reduce batch_size or max_dense_bytes, or use storage="sparse"',
+            remedy='reduce batch_size, raise max_dense_bytes, or use storage="sparse"',
         )
+    return score_rows
 
 
 def is_degenerate(J, n_spins: int) -> bool:

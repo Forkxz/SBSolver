@@ -16,6 +16,7 @@ from ._version import __version__
 __all__ = [
     "SolutionStatus",
     "Solution",
+    "SolveDiagnostics",
     "RunReceipt",
     "ENERGY_CONVENTION",
     "canonical_json",
@@ -43,6 +44,36 @@ def _read_only_copy(array: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True, slots=True)
+class SolveDiagnostics:
+    """Opt-in solver counters and auxiliary in-solver timing."""
+
+    per_step_flips: tuple[int, ...]
+    touched_nnz: int
+    computed_field_rows: int
+    skipped_spins: int
+    initial_full_field_computed: bool
+    elapsed_s: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "per_step_flips",
+            tuple(int(v) for v in self.per_step_flips),
+        )
+        object.__setattr__(self, "touched_nnz", int(self.touched_nnz))
+        object.__setattr__(
+            self, "computed_field_rows", int(self.computed_field_rows)
+        )
+        object.__setattr__(self, "skipped_spins", int(self.skipped_spins))
+        object.__setattr__(
+            self,
+            "initial_full_field_computed",
+            bool(self.initial_full_field_computed),
+        )
+        object.__setattr__(self, "elapsed_s", float(self.elapsed_s))
+
+
+@dataclass(frozen=True, slots=True)
 class Solution:
     """Result of one solve, in the user's original variable order and domain."""
 
@@ -55,6 +86,7 @@ class Solution:
     batch_energies: np.ndarray | None
     warnings: tuple[str, ...]
     receipt: "RunReceipt"
+    diagnostics: SolveDiagnostics | None = None
 
     def __post_init__(self) -> None:
         from .errors import NonFiniteError
@@ -81,6 +113,10 @@ class Solution:
                 _read_only_copy(np.asarray(self.batch_energies, dtype=np.float64)),
             )
         object.__setattr__(self, "warnings", tuple(str(w) for w in self.warnings))
+        diagnostics = self.diagnostics
+        if diagnostics is not None and not isinstance(diagnostics, SolveDiagnostics):
+            diagnostics = SolveDiagnostics(**dict(diagnostics))
+        object.__setattr__(self, "diagnostics", diagnostics)
         energy = float(self.energy)
         energy_original = float(self.energy_original)
         if not np.isfinite(energy):
@@ -112,8 +148,15 @@ def canonical_json(payload) -> str:
     return _canonical_json_text(dict(payload))
 
 
+_RESULT_FIELDS = frozenset({"energy", "energy_original", "steps_run", "warnings"})
+_HASH_FIELDS = frozenset({"receipt_hash", "config_execution_hash"})
+
+
 def _receipt_payload(receipt: "RunReceipt", *, include_hash: bool) -> dict:
     payload = {
+        "receipt_schema_version": int(receipt.receipt_schema_version),
+        "incremental": bool(receipt.incremental),
+        "freeze_wall_spins": bool(receipt.freeze_wall_spins),
         "library_version": receipt.library_version,
         "variant": receipt.variant,
         "variant_params": dict(receipt.variant_params),
@@ -131,6 +174,7 @@ def _receipt_payload(receipt: "RunReceipt", *, include_hash: bool) -> dict:
         "steps_requested": int(receipt.steps_requested),
         "steps_run": int(receipt.steps_run),
         "dt": float(receipt.dt),
+        "c0": float(receipt.c0),
         "init_range": float(receipt.init_range),
         "n_vars": int(receipt.n_vars),
         "n_spins": int(receipt.n_spins),
@@ -144,10 +188,27 @@ def _receipt_payload(receipt: "RunReceipt", *, include_hash: bool) -> dict:
         "warnings": list(receipt.warnings),
         "energy": float(receipt.energy),
         "energy_original": float(receipt.energy_original),
+        "config_execution_hash": receipt.config_execution_hash,
     }
     if include_hash:
         payload["receipt_hash"] = receipt.receipt_hash
     return payload
+
+
+def _config_execution_payload(receipt: "RunReceipt") -> dict:
+    """Configuration + resolved-execution digest payload."""
+
+    payload = _receipt_payload(receipt, include_hash=False)
+    return {
+        key: value
+        for key, value in payload.items()
+        if key not in _RESULT_FIELDS and key not in _HASH_FIELDS
+    }
+
+
+def _compute_config_execution_hash(receipt: "RunReceipt") -> str:
+    payload = _config_execution_payload(receipt)
+    return hashlib.sha256(_canonical_json_text(payload).encode("utf-8")).hexdigest()
 
 
 def _compute_receipt_hash(receipt: "RunReceipt") -> str:
@@ -190,11 +251,21 @@ class RunReceipt:
     receipt_hash: str
     energy: float = 0.0
     energy_original: float = 0.0
+    c0: float = 0.0
+    receipt_schema_version: int = 2
+    incremental: bool = False
+    freeze_wall_spins: bool = False
+    config_execution_hash: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
             self, "variant_params", MappingProxyType(dict(self.variant_params))
         )
+        object.__setattr__(
+            self, "receipt_schema_version", int(self.receipt_schema_version)
+        )
+        object.__setattr__(self, "incremental", bool(self.incremental))
+        object.__setattr__(self, "freeze_wall_spins", bool(self.freeze_wall_spins))
         object.__setattr__(self, "warnings", tuple(str(w) for w in self.warnings))
         object.__setattr__(self, "padding_width", int(self.padding_width))
         object.__setattr__(self, "tf32", bool(self.tf32))
@@ -203,6 +274,7 @@ class RunReceipt:
         object.__setattr__(self, "steps_requested", int(self.steps_requested))
         object.__setattr__(self, "steps_run", int(self.steps_run))
         object.__setattr__(self, "dt", float(self.dt))
+        object.__setattr__(self, "c0", float(self.c0))
         object.__setattr__(self, "init_range", float(self.init_range))
         object.__setattr__(self, "n_vars", int(self.n_vars))
         object.__setattr__(self, "n_spins", int(self.n_spins))
@@ -213,6 +285,9 @@ class RunReceipt:
         for name in ("library_version", "variant", "storage", "device", "dtype", "j_hash", "h_hash"):
             if not isinstance(getattr(self, name), str):
                 raise ValueError(f"RunReceipt.{name} must be a string")
+        object.__setattr__(
+            self, "config_execution_hash", _compute_config_execution_hash(self)
+        )
         object.__setattr__(self, "receipt_hash", _compute_receipt_hash(self))
 
     # -- serialization ---------------------------------------------------
@@ -244,6 +319,13 @@ class RunReceipt:
                 f"receipt JSON contains unknown fields {sorted(unknown)}",
                 remedy="rebuild the receipt with the current library version",
             )
+        version = payload.get("receipt_schema_version")
+        if version != 2:
+            raise ProblemValidationError(
+                f"receipt_schema_version must be 2 (got {version!r}); schema-v1 "
+                "receipts are not compatible with the current schema",
+                remedy="rebuild the receipt with the current library version",
+            )
         required = field_names - {"receipt_hash", "energy", "energy_original"}
         missing = required - set(payload)
         if missing:
@@ -257,9 +339,20 @@ class RunReceipt:
                 "receipt JSON is missing receipt_hash",
                 remedy="rebuild the receipt with the current library version",
             )
+        stored_config_hash = payload.get("config_execution_hash")
+        if not isinstance(stored_config_hash, str):
+            raise ProblemValidationError(
+                "receipt JSON is missing config_execution_hash",
+                remedy="rebuild the receipt with the current library version",
+            )
         data = dict(payload)
         data["warnings"] = tuple(data.get("warnings", ()))
         receipt = cls(**data)
+        if receipt.config_execution_hash != stored_config_hash:
+            raise ProblemValidationError(
+                "config_execution_hash does not match the receipt contents",
+                remedy="the receipt was modified or produced by a different version",
+            )
         if receipt.receipt_hash != stored_hash:
             raise ProblemValidationError(
                 "receipt_hash does not match the receipt contents",

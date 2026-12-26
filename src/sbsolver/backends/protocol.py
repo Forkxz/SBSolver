@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import threading
-from typing import Any, NoReturn
+from typing import Any, Mapping, NoReturn
 
 import numpy as np
 
@@ -50,9 +50,10 @@ class ResolvedVariant:
 class SolveContext:
     """Everything a backend needs for one solve.
 
-    ``J``/``h`` are already permuted into the internal order and cast to the
-    requested compute dtype by the caller.  ``x0``/``y0`` are CPU-generated and
-    float64.  Backends never seed or draw random numbers and never mutate any
+    ``J``/``h`` are already permuted into the internal order. Low-precision
+    requests stage real coefficients in float32 for backend-local packing;
+    otherwise they have the requested dtype. ``x0``/``y0`` are CPU-generated
+    float64. Backends never seed or draw random numbers and never mutate any
     array reachable through this context.
     """
 
@@ -74,6 +75,11 @@ class SolveContext:
     tf32: bool
     seed: int
     start_time: float    # time.monotonic() at solve start
+    incremental: bool = False
+    freeze_wall_spins: bool = False
+    diagnostics: bool = False
+    trace_capture: object | None = None   # test-only trace hook; None in production
+    max_dense_bytes: int = 0              # zero disables optional dense packing
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,7 @@ class BackendOutcome:
     steps_run: int
     status: str          # "converged" | "max_steps" | "timeout" | "interrupted"
     warnings: tuple[str, ...] = ()
+    diagnostics: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -137,11 +144,16 @@ _PROFILE_BY_KEY = {
         profile="dense_cpu",
         operators=(
             "dense_cpu_dsb_inc",
+            "dense_cpu_dsb_inc_batch",
+            "dense_cpu_freeze_only",
+            "dense_cpu_freeze_only_batch",
+            "dense_cpu_dsb_inc_freeze",
+            "dense_cpu_dsb_inc_freeze_batch",
             "dense_cpu_fused",
             "dense_cpu_blas",
             "reference_interpreter",
         ),
-        supported_dtypes=("float32", "float64"),
+        supported_dtypes=_SUPPORTED_DTYPES,
     ),
     ("sparse", "cpu"): OperatorProfile(
         storage="sparse",
@@ -151,9 +163,12 @@ _PROFILE_BY_KEY = {
             "sparse_cpu_fused_csr",
             "sparse_cpu_threadpool",
             "sparse_cpu_spmm",
+            "sparse_cpu_dsb_inc",
+            "sparse_cpu_freeze_only",
+            "sparse_cpu_dsb_inc_freeze",
             "reference_interpreter",
         ),
-        supported_dtypes=("float32", "float64"),
+        supported_dtypes=_SUPPORTED_DTYPES,
     ),
     ("dense", "gpu"): OperatorProfile(
         storage="dense",
@@ -162,8 +177,11 @@ _PROFILE_BY_KEY = {
         operators=(
             "dense_gpu_addmm",
             "dense_gpu_tensorcore",
+            "dense_gpu_dsb_inc",
+            "dense_gpu_freeze_only",
+            "dense_gpu_dsb_inc_freeze",
         ),
-        supported_dtypes=("float32", "float64", "float16", "int8"),
+        supported_dtypes=_SUPPORTED_DTYPES,
     ),
     ("sparse", "gpu"): OperatorProfile(
         storage="sparse",
@@ -172,8 +190,11 @@ _PROFILE_BY_KEY = {
         operators=(
             "sparse_gpu_csr",
             "sparse_gpu_fused",
+            "sparse_gpu_dsb_inc",
+            "sparse_gpu_freeze_only",
+            "sparse_gpu_dsb_inc_freeze",
         ),
-        supported_dtypes=("float32", "float64"),
+        supported_dtypes=_SUPPORTED_DTYPES,
     ),
 }
 
@@ -181,7 +202,7 @@ _PROFILE_BY_KEY = {
 # ---------------------------------------------------------------------------
 # Lazy error construction
 #
-# The error hierarchy lives in ``sbsolver.errors`` (owned by the core agent).
+# The error hierarchy lives in ``sbsolver.errors``.
 # It is imported lazily so that ``backends.protocol`` stays importable before
 # the rest of the package is initialised and so that no import cycle exists.
 # ---------------------------------------------------------------------------
@@ -356,12 +377,15 @@ def select_operator_name(
     batch_size: int,
     n: int,
     nnz: int = 0,
+    *,
+    incremental: bool = False,
+    freeze_wall_spins: bool = False,
 ) -> str:
-    """Deterministic operator selection.
+    """Deterministic option-state-first operator selection.
 
-    ``dense_cpu_dsb_inc`` is selected deterministically for single-trajectory
-    dSB with ``N > 256``; CUDA Graph capture and ``sparse_gpu_fused`` are not
-    claimed by this implementation and are never selected.
+    The both-off state always selects full baseline operators; the pre-feature
+    automatic ``dense_cpu_dsb_inc`` branch is removed.  Option-enabled states
+    select their dedicated operators.
     """
 
     profile = operator_profile(storage, device)
@@ -390,6 +414,56 @@ def select_operator_name(
         )
 
     variant = str(variant_name)
+    inc = bool(incremental)
+    frz = bool(freeze_wall_spins)
+    if inc or frz:
+        from ..options import validate_option_request
+
+        validate_option_request(
+            variant,
+            profile.storage,
+            profile.device,
+            name,
+            incremental=inc,
+            freeze_wall_spins=frz,
+        )
+        if variant == "dsb":
+            if profile.profile == "dense_cpu":
+                if inc and frz:
+                    return (
+                        "dense_cpu_dsb_inc_freeze"
+                        if batch_size == 1
+                        else "dense_cpu_dsb_inc_freeze_batch"
+                    )
+                if inc:
+                    return (
+                        "dense_cpu_dsb_inc"
+                        if batch_size == 1
+                        else "dense_cpu_dsb_inc_batch"
+                    )
+                return (
+                    "dense_cpu_freeze_only"
+                    if batch_size == 1
+                    else "dense_cpu_freeze_only_batch"
+                )
+            if profile.profile == "sparse_cpu":
+                if inc and frz:
+                    return "sparse_cpu_dsb_inc_freeze"
+                if inc:
+                    return "sparse_cpu_dsb_inc"
+                return "sparse_cpu_freeze_only"
+            if profile.profile == "dense_gpu":
+                if inc and frz:
+                    return "dense_gpu_dsb_inc_freeze"
+                if inc:
+                    return "dense_gpu_dsb_inc"
+                return "dense_gpu_freeze_only"
+            if inc and frz:
+                return "sparse_gpu_dsb_inc_freeze"
+            if inc:
+                return "sparse_gpu_dsb_inc"
+            return "sparse_gpu_freeze_only"
+
     if variant in TIER_C_VARIANTS:
         if profile.device == "cpu":
             return "reference_interpreter"
@@ -410,11 +484,8 @@ def select_operator_name(
         return "sparse_gpu_csr"
 
     if profile.profile == "dense_cpu":
-        # Incremental local-field dSB path: single-trajectory dSB above the
-        # fused-kernel size cutoff.  Small dSB problems keep the fused
-        # kernel; B > 1 keeps the BLAS path.
-        if variant == "dsb" and batch_size == 1 and n > 256:
-            return "dense_cpu_dsb_inc"
+        # Both-off full baseline: the pre-feature automatic dense_cpu_dsb_inc
+        # branch for dsb B=1 N>256 is removed.
         if n <= 256 and batch_size == 1:
             return "dense_cpu_fused"
         return "dense_cpu_blas"
@@ -503,7 +574,7 @@ def validate_context(ctx: SolveContext, storage: str, device: str) -> tuple[str,
     if dtype_name not in profile.supported_dtypes:
         raise_configuration(
             f"dtype {dtype_name!r} is not supported for ({storage}, {device})",
-            remedy='use dtype="float32" or "float64" on CPU backends',
+            remedy=f"choose one of {profile.supported_dtypes} for this backend",
         )
     activation_code(ctx.variant.activation)
     pump_code(ctx.variant.pump)
@@ -600,7 +671,9 @@ def spins_from_positions(x: np.ndarray) -> np.ndarray:
     return np.where(x >= 0.0, np.int8(1), np.int8(-1)).astype(np.int8, copy=False)
 
 
-def canonical_energies(J: Any, h: np.ndarray, spins: np.ndarray) -> np.ndarray:
+def canonical_energies(
+    J: Any, h: np.ndarray, spins: np.ndarray, *, bounded_cast: bool = False,
+) -> np.ndarray:
     """Canonical ``E = -0.5 * s.J.s - h.s`` per trajectory, ``float64``.
 
     Sparse storage is evaluated with a CSR matvec (``O(nnz)``); no dense
@@ -616,6 +689,14 @@ def canonical_energies(J: Any, h: np.ndarray, spins: np.ndarray) -> np.ndarray:
     if _is_sparse(J):
         Jd = J.astype(np.float64)  # O(nnz) copy, sparse result
         JS = Jd.dot(S)             # CSR matvec, O(nnz)
+    elif bounded_cast and J.dtype != np.float64:
+        # Do not allocate a full float64 copy of a low-precision solve's
+        # float32 staging matrix merely to record objective values.
+        rows = max(1, (4 * 1024 * 1024) // (8 * J.shape[1]))
+        JS = np.empty_like(S)
+        for start in range(0, J.shape[0], rows):
+            stop = min(start + rows, J.shape[0])
+            JS[start:stop] = J[start:stop].astype(np.float64).dot(S)
     else:
         Jd = J.astype(np.float64, copy=False)
         JS = Jd.dot(S)
@@ -629,6 +710,7 @@ def finalize_spins(
     steps_run: int,
     status: str,
     warnings: tuple[str, ...] = (),
+    diagnostics: Mapping[str, Any] | None = None,
 ) -> BackendOutcome:
     spins = np.array(spins, dtype=np.int8, order="C", copy=True)
     if spins.ndim != 2 or spins.shape[1] != int(ctx.batch_size):
@@ -638,7 +720,10 @@ def finalize_spins(
         )
     if not np.isin(spins, (-1, 1)).all():
         raise_nonfinite("backend produced an indeterminate spin value")
-    energies = canonical_energies(ctx.J, ctx.h, spins)
+    energies = canonical_energies(
+        ctx.J, ctx.h, spins,
+        bounded_cast=normalize_dtype_name(ctx.dtype) in ("float16", "int8"),
+    )
     if not np.isfinite(energies).all():
         raise_nonfinite("non-finite canonical energy at backend termination")
     return BackendOutcome(
@@ -647,6 +732,7 @@ def finalize_spins(
         steps_run=int(steps_run),
         status=str(status),
         warnings=tuple(warnings),
+        diagnostics=dict(diagnostics) if diagnostics is not None else None,
     )
 
 
@@ -656,6 +742,7 @@ def make_outcome(
     steps_run: int,
     status: str,
     warnings: tuple[str, ...] = (),
+    diagnostics: Mapping[str, Any] | None = None,
 ) -> BackendOutcome:
     if not np.isfinite(x).all():
         raise_nonfinite(
@@ -663,7 +750,7 @@ def make_outcome(
             "return a partially written assignment"
         )
     return finalize_spins(
-        ctx, spins_from_positions(x), steps_run, status, warnings
+        ctx, spins_from_positions(x), steps_run, status, warnings, diagnostics
     )
 
 
